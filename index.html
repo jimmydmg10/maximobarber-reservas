@@ -401,6 +401,9 @@ const guardado = (() => { try { return JSON.parse(localStorage.getItem('cliente'
 
 async function init() {
   $('#nombre').textContent = CONFIG.NOMBRE; document.title = 'Reservar cita · ' + CONFIG.NOMBRE;
+  const h = document.querySelector('header.top'); h.style.cursor = 'pointer'; h.title = 'Ir al inicio';
+  h.addEventListener('click', e => { if (!e.target.closest('button,a')) inicio(); });
+  try { history.replaceState({ paso: 1 }, '', location.pathname); } catch (e) { }
   try {
     const [serv, pel, hor, online] = await Promise.all([
       DB.sel('servicios', { eq: { activo: true }, order: 'orden' }), DB.sel('peluqueros', { eq: { activo: true }, order: 'orden' }),
@@ -419,11 +422,35 @@ const serv = id => S.servicios.find(x => x.id == id);
 const totDur = () => S.sel.serv.reduce((s, id) => s + serv(id).duracion_min, 0);
 const totPrecio = () => S.sel.serv.reduce((s, id) => s + Number(serv(id).precio || 0), 0);
 const nomServ = () => S.sel.serv.map(id => serv(id).nombre).join(' + ');
-const ir = n => { S.paso = n; render(); scrollTo(0, 0); };
+// Navegación: cada paso queda en el historial (funcionan las flechas/gesto "atrás" del móvil)
+const ir = (n, guardar = true) => {
+  S.paso = n; S.hecho = false;
+  if (guardar) try { history.pushState({ paso: n }, '', '#paso' + n); } catch (e) { }
+  render(); scrollTo(0, 0);
+};
+const puedeAvanzar = () => ({ 1: S.sel.serv.length > 0, 2: S.sel.pelElegido, 3: !!S.sel.hora }[S.paso] || false);
+async function avanzar() {
+  if (!puedeAvanzar()) return;
+  if (S.paso === 2 && !S.cargado) await cargarHuecos();
+  ir(S.paso + 1);
+}
+function inicio() {   // vuelve a la página principal (paso 1)
+  if (S.hecho) { S.sel = { serv: [], pel: null, fecha: null, hora: null }; }
+  ir(1);
+}
+window.addEventListener('popstate', async e => {
+  if ($('.modal')) { $$('.modal').forEach(m => m.remove()); }
+  const n = e.state?.paso || 1;
+  if (S.hecho) { S.sel = { serv: [], pel: null, fecha: null, hora: null }; }
+  if (n >= 3 && !S.cargado) await cargarHuecos();
+  ir(Math.min(n, S.sel.hora ? 4 : S.sel.pelElegido ? 3 : S.sel.serv.length ? 2 : 1), false);
+});
 
 function cabecera(titulo) {
-  return `<div class="row" style="margin-bottom:10px;flex-wrap:nowrap">${S.paso > 1 ? '<button class="btn sec sm" id="atr" style="flex:0">‹</button>' : ''}
-    <div style="display:flex;gap:5px">${[1, 2, 3, 4].map(i => `<div style="flex:1;height:7px;border-radius:4px;background:${i <= S.paso ? 'var(--c)' : 'var(--ln)'}"></div>`).join('')}</div></div>
+  return `<div class="row" style="margin-bottom:10px;flex-wrap:nowrap">
+    <button class="btn sec sm" id="atr" style="flex:0;font-size:20px;padding:6px 14px" ${S.paso > 1 ? '' : 'disabled'} aria-label="Atrás">‹</button>
+    <div style="display:flex;gap:5px">${[1, 2, 3, 4].map(i => `<div style="flex:1;height:7px;border-radius:4px;background:${i <= S.paso ? 'var(--c)' : 'var(--ln)'}"></div>`).join('')}</div>
+    <button class="btn sec sm" id="ade" style="flex:0;font-size:20px;padding:6px 14px" ${S.paso < 4 && puedeAvanzar() ? '' : 'disabled'} aria-label="Adelante">›</button></div>
     <h2>${titulo}</h2>`;
 }
 function resumen() {
@@ -444,7 +471,7 @@ async function render() {
     a.innerHTML = `<div class="card">${cabecera('¿Con quién?')}${resumen()}
       <div class="grid2"><div class="tile" data-p=""><div class="avatar" style="background:var(--c2)">⚡</div><div class="t">Me da igual</div><div class="d">El primero libre</div></div>
       ${S.peluqueros.map(p => `<div class="tile" data-p="${p.id}"><div class="avatar" style="background:${p.color}">${esc(p.nombre[0])}</div><div class="t">${esc(p.nombre)}</div></div>`).join('')}</div></div>`;
-    $$('[data-p]').forEach(e => e.onclick = async () => { S.sel.pel = e.dataset.p ? +e.dataset.p : null; S.sel.fecha = null; S.sel.hora = null; await cargarHuecos(); ir(3); });
+    $$('[data-p]').forEach(e => e.onclick = async () => { S.sel.pel = e.dataset.p ? +e.dataset.p : null; S.sel.pelElegido = true; S.sel.fecha = null; S.sel.hora = null; await cargarHuecos(); ir(3); });
   }
   else if (S.paso === 3) {
     const dias = []; for (let i = 0; i < CONFIG.DIAS_MAX && dias.length < 14; i++) { const f = addDays(hoyStr(), i); if (libresDia(f).length) dias.push(f); }
@@ -473,12 +500,14 @@ async function render() {
       <button class="btn full big ok" id="ok">✅ Reservar cita</button>`;
     $('#ok').onclick = reservar;
   }
-  if ($('#atr')) $('#atr').onclick = () => ir(S.paso - 1);
+  if ($('#atr')) $('#atr').onclick = () => { if (S.paso > 1) history.back(); };
+  if ($('#ade')) $('#ade').onclick = avanzar;
 }
 
 async function cargarHuecos() {
   const hasta = addDays(hoyStr(), CONFIG.DIAS_MAX);
   [S.ocupados, S.bloqueos] = await Promise.all([DB.ocupados(hoyStr(), hasta), DB.sel('bloqueos', { gte: { fecha: hoyStr() } })]);
+  S.cargado = true;
 }
 function libresDia(f) {
   return horasLibres({ fecha: f, duracion: totDur(), peluquero: S.sel.pel, horario: S.horarios.find(h => h.dia_semana === parseYmd(f).getDay()), bloqueos: S.bloqueos, ocupados: S.ocupados, peluqueros: S.peluqueros });
@@ -512,6 +541,7 @@ async function reservar() {
     try { localStorage.setItem('cliente', JSON.stringify({ nombre, telefono, email })); } catch (e) { }
     const pel = S.peluqueros.find(p => p.id == S.sel.pelFinal);
     const mail = await enviarEmail({ to_email: email, nombre, fecha: fechaLarga(S.sel.fecha), hora: S.sel.hora, servicio: nomServ(), peluquero: pel?.nombre || '', precio: euro(totPrecio()) });
+    S.hecho = true;
     const cal = { fecha: S.sel.fecha, hora: S.sel.hora, duracion: totDur(), titulo: nomServ() + ' · ' + CONFIG.NOMBRE };
     $('#app').innerHTML = `<div class="ok-box" style="text-align:center">${LOGO ? `<img src="${LOGO}" style="width:90px;height:90px;border-radius:50%;border:4px solid var(--ok);background:#fff">` : '<div style="font-size:60px">🎉</div>'}<h2>¡Cita reservada!</h2>
       <div style="font-size:19px;margin-bottom:14px"><b>${fechaLarga(S.sel.fecha)}</b><br><span style="font-size:40px;font-weight:900;color:var(--c)">${S.sel.hora}</span><br>${esc(nomServ())}${pel ? ` con <b>${esc(pel.nombre)}</b>` : ''}<br>${euro(totPrecio())}</div>
@@ -520,7 +550,7 @@ async function reservar() {
       ${ES_IOS ? `<button class="btn full big" id="calIos">🍎 Calendario del iPhone</button><a class="btn sec full" style="display:block;text-decoration:none;margin-top:8px" target="_blank" rel="noopener" href="${googleCalUrl(cal)}">Google Calendar</a>`
         : `<a class="btn full big" style="display:block;text-decoration:none" target="_blank" rel="noopener" href="${googleCalUrl(cal)}">📅 Google Calendar</a><button class="btn sec full" id="calIos" style="margin-top:8px">Otro calendario (archivo .ics)</button>`}
       <p class="mut">¿No puedes venir? Cancela hasta ${CONFIG.CANCELAR_HASTA_HORAS} h antes desde esta página.</p>
-      <button class="btn sec full" onclick="location.reload()">Hacer otra reserva</button></div>`;
+      <button class="btn sec full" onclick="inicio()">Hacer otra reserva</button></div>`;
     $('#calIos').onclick = () => abrirIcs(cal);
   } catch (e) { console.error(e); toast('Error de conexión. Inténtalo otra vez.'); b.disabled = false; b.textContent = '✅ Reservar cita'; }
 }
