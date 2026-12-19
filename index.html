@@ -2,8 +2,8 @@
 <html lang="es"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black"><meta name="apple-mobile-web-app-title" content="Agenda Máximo">
-<meta name="theme-color" content="#000000"><title>Agenda · MÁXIMO BARBER</title>
+<meta name="apple-mobile-web-app-status-bar-style" content="black"><meta name="apple-mobile-web-app-title" content="Máximo Barber">
+<meta name="theme-color" content="#000000"><title>Reservar cita · MÁXIMO BARBER</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="apple-touch-icon.png">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -79,9 +79,10 @@ table{width:100%;border-collapse:collapse;font-size:15px}td,th{padding:9px 6px;b
 .install span{flex:1}.install .btn{background:#000;color:var(--c)}
 .install #instX{flex:0;background:none;border:0;font-size:18px;font-weight:900;cursor:pointer;color:#000;padding:4px 6px}
 </style></head><body>
-<header class="top"><h1 id="nombre"></h1><span class="live" id="estado"></span><span class="live" id="reloj"></span></header>
-<main><div class="tabs main"><button data-t="agenda"><span>📅</span>Agenda</button><button data-t="nueva"><span>➕</span>Nueva cita</button><button data-t="clientes"><span>👤</span>Clientes</button><button data-t="admin"><span>⚙️</span>Admin</button></div>
-<div id="vista"></div></main><footer>AKTEC Solutions</footer>
+<header class="top"><h1 id="nombre"></h1></header>
+<main style="max-width:560px"><div id="app"><div class="card">Cargando…</div></div>
+<p style="text-align:center"><a href="#" onclick="abrirCancelar();return false" style="color:var(--mut)">¿Necesitas cancelar tu cita?</a></p></main>
+<footer>AKTEC Solutions</footer>
 <script>// ======================================================================
 // 💈 BARBERÍA: datos de este local (lo único que cambia por peluquería)
 // ======================================================================
@@ -365,414 +366,147 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); prompt
 window.addEventListener('appinstalled', () => { $('#instalar')?.remove(); toast('✅ App instalada'); });
 document.addEventListener('DOMContentLoaded', () => { if (ES_IOS && !ES_APP) setTimeout(() => avisoInstalar(true), 1500); });
 
-// ============================== APP INTERNA: AGENDA + CLIENTES + ADMIN ==============================
-const I = { tab: 'agenda', fecha: hoyStr(), peluqueros: [], servicios: [], horarios: [], admin: false, adminTab: 'caja', citas: [], bloqueos: [], misIds: new Set() };
-const ESTADOS = { reservada: ['Reservada', '#6c757d'], llego: ['Ha llegado', '#3a9d6e'], terminada: ['Terminada', '#9aa0a6'], cancelada: ['Cancelada', '#d1495b'], no_presentado: ['No presentado', '#e09b3d'] };
-const PX_MIN = 2.2; // alto en px por minuto en la agenda
+// ============================== APP PÚBLICA: RESERVAR CITA ==============================
+const S = { servicios: [], peluqueros: [], horarios: [], bloqueos: [], ocupados: [], sel: { serv: [], pel: null, fecha: null, hora: null }, paso: 1 };
+const guardado = (() => { try { return JSON.parse(localStorage.getItem('cliente') || '{}'); } catch (e) { return {}; } })();
 
 async function init() {
-  $('#nombre').textContent = CONFIG.NOMBRE; document.title = CONFIG.NOMBRE + ' · Agenda';
-  $('#estado').innerHTML = DEMO ? '<span class="dot demo"></span> Modo demo' : '<span class="dot"></span> Conectando…';
-  setInterval(() => { const n = new Date(); $('#reloj').textContent = `${fechaCorta(hoyStr())} ${pad(n.getHours())}:${pad(n.getMinutes())}`; }, 1000);
-  $$('.tabs.main button').forEach(b => b.onclick = () => irTab(b.dataset.t));
-  await cargarBase();
-  irTab('agenda');
-  if (!DEMO) tiempoReal();
-  setInterval(() => { if (I.tab === 'agenda' && !$('.modal')) pintarAgenda(); }, 30000);
+  $('#nombre').textContent = CONFIG.NOMBRE; document.title = 'Reservar cita · ' + CONFIG.NOMBRE;
+  try {
+    const [serv, pel, hor, online] = await Promise.all([
+      DB.sel('servicios', { eq: { activo: true }, order: 'orden' }), DB.sel('peluqueros', { eq: { activo: true }, order: 'orden' }),
+      DB.sel('horarios'), getAjuste('reservas_online')]);
+    S.servicios = serv.filter(s => s.online !== false); S.peluqueros = pel; S.horarios = hor;
+    if (online === 'no') return cerrado();
+    render();
+  } catch (e) { console.error(e); $('#app').innerHTML = `<div class="card">No se ha podido conectar. Inténtalo en un momento${CONFIG.TELEFONO ? ` o llámanos al <a href="tel:${CONFIG.TELEFONO}">${CONFIG.TELEFONO}</a>` : ''}.</div>`; }
 }
 
-async function cargarBase() {
-  [I.peluqueros, I.servicios, I.horarios] = await Promise.all([DB.sel('peluqueros', { order: 'orden' }), DB.sel('servicios', { order: 'orden' }), DB.sel('horarios')]);
-}
-const pelsActivos = () => I.peluqueros.filter(p => p.activo);
-const pelNom = id => I.peluqueros.find(p => p.id == id)?.nombre || '—';
-const horarioDe = f => I.horarios.find(h => h.dia_semana === parseYmd(f).getDay());
-
-function irTab(t) {
-  I.tab = t; $$('.tabs.main button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
-  ({ agenda: pintarAgenda, nueva: () => pintarNueva(), clientes: () => pintarClientes(), admin: pintarAdmin })[t]();
+function cerrado() {
+  $('#app').innerHTML = `<div class="card" style="text-align:center"><div style="font-size:50px">😔</div><h2>Reservas online pausadas</h2><p>Ahora mismo no cogemos citas por la web.</p>${CONFIG.TELEFONO ? `<a class="btn full big" style="display:block;text-decoration:none" href="tel:${CONFIG.TELEFONO}">📞 Llamar</a>` : ''}</div>`;
 }
 
-function tiempoReal() {
-  sb.channel('citas').on('postgres_changes', { event: '*', schema: 'public', table: 'citas' }, p => {
-    if (p.eventType === 'INSERT' && p.new.origen === 'web') avisoNueva(p.new);
-    if (p.eventType === 'UPDATE' && p.new.estado === 'cancelada' && p.new.motivo_cancelacion === 'cliente') avisoNueva(p.new, true);
-    if (I.tab === 'agenda' && !$('.modal')) pintarAgenda();
-  }).subscribe(s => { $('#estado').innerHTML = s === 'SUBSCRIBED' ? '<span class="dot on"></span> En directo' : '<span class="dot"></span> Reconectando…'; });
+const serv = id => S.servicios.find(x => x.id == id);
+const totDur = () => S.sel.serv.reduce((s, id) => s + serv(id).duracion_min, 0);
+const totPrecio = () => S.sel.serv.reduce((s, id) => s + Number(serv(id).precio || 0), 0);
+const nomServ = () => S.sel.serv.map(id => serv(id).nombre).join(' + ');
+const ir = n => { S.paso = n; render(); scrollTo(0, 0); };
+
+function cabecera(titulo) {
+  return `<div class="row" style="margin-bottom:10px;flex-wrap:nowrap">${S.paso > 1 ? '<button class="btn sec sm" id="atr" style="flex:0">‹</button>' : ''}
+    <div style="display:flex;gap:5px">${[1, 2, 3, 4].map(i => `<div style="flex:1;height:7px;border-radius:4px;background:${i <= S.paso ? 'var(--c)' : 'var(--ln)'}"></div>`).join('')}</div></div>
+    <h2>${titulo}</h2>`;
 }
-function avisoNueva(c, cancel = false) {
-  const txt = `${cancel ? '❌ Cancelada por cliente' : '🔔 Nueva cita'}: ${c.nombre} · ${fechaCorta(c.fecha)} ${hm(c.hora)} · ${c.servicio_nombre}`;
-  toast(txt, 6000);
-  try { const ctx = new AudioContext(), o = ctx.createOscillator(); o.connect(ctx.destination); o.frequency.value = cancel ? 440 : 880; o.start(); o.stop(ctx.currentTime + .25); } catch (e) { }
-  if (window.Notification && Notification.permission === 'granted') new Notification(CONFIG.NOMBRE, { body: txt });
-}
-
-// ================================================================ AGENDA
-async function pintarAgenda() {
-  const v = $('#vista');
-  const [citas, bloqueos] = await Promise.all([DB.sel('citas', { eq: { fecha: I.fecha }, order: 'hora' }), DB.sel('bloqueos', { eq: { fecha: I.fecha } })]);
-  I.citas = citas; I.bloqueos = bloqueos;
-  const h = horarioDe(I.fecha); const pels = pelsActivos();
-  const vivas = citas.filter(c => !['cancelada', 'no_presentado'].includes(c.estado));
-  const tramos = h && !h.cerrado ? [h.abre1, h.cierra1, h.abre2, h.cierra2].filter(Boolean).map(toMin) : [];
-  const ini = Math.min(...(tramos.length ? tramos : [540]), ...vivas.map(c => toMin(c.hora)));
-  const fin = Math.max(...(tramos.length ? tramos : [1200]), ...vivas.map(c => toMin(c.hora) + c.duracion_min));
-  const desde = Math.floor(ini / 60) * 60, hasta = Math.ceil(fin / 60) * 60, alto = (hasta - desde) * PX_MIN;
-
-  let horasCol = ''; for (let m = desde; m < hasta; m += 30) horasCol += `<div style="position:absolute;top:${(m - desde) * PX_MIN}px;font-size:11px;color:var(--mut)">${toHHMM(m)}</div>`;
-  let lineas = ''; for (let m = desde; m < hasta; m += 30) lineas += `<div style="position:absolute;left:0;right:0;top:${(m - desde) * PX_MIN}px;border-top:1px ${m % 60 ? 'dashed' : 'solid'} var(--ln)"></div>`;
-  const cerradoBg = () => {
-    if (!tramos.length) return `<div style="position:absolute;inset:0;background:repeating-linear-gradient(45deg,#1d1d23,#1d1d23 6px,#15151a 6px,#15151a 12px)"></div>`;
-    const abiertos = [[h.abre1, h.cierra1], [h.abre2, h.cierra2]].filter(t => t[0] && t[1]).map(t => t.map(toMin));
-    let out = '', cur = desde;
-    for (const [a, c] of abiertos) { if (a > cur) out += bandaGris(cur, a); cur = Math.max(cur, c); }
-    if (cur < hasta) out += bandaGris(cur, hasta); return out;
-  };
-  const bandaGris = (a, b) => `<div style="position:absolute;left:0;right:0;top:${(a - desde) * PX_MIN}px;height:${(b - a) * PX_MIN}px;background:repeating-linear-gradient(45deg,#1d1d23,#1d1d23 6px,#15151a 6px,#15151a 12px)"></div>`;
-
-  const col = p => {
-    const bl = bloqueos.filter(b => !b.peluquero_id || b.peluquero_id == p.id).map(b => {
-      const a = b.desde ? toMin(b.desde) : desde, z = b.hasta ? toMin(b.hasta) : hasta;
-      return `<div style="position:absolute;left:2px;right:2px;top:${(a - desde) * PX_MIN}px;height:${(z - a) * PX_MIN}px;background:#2a2a33;border-radius:8px;font-size:12px;padding:4px;color:var(--mut);font-weight:700">🚫 ${esc(b.motivo || 'Bloqueado')}</div>`;
-    }).join('');
-    const cs = citas.filter(c => c.peluquero_id == p.id && c.estado !== 'cancelada').map(c => {
-      const [et, ec] = ESTADOS[c.estado]; const top = (toMin(c.hora) - desde) * PX_MIN, hh = Math.max(c.duracion_min * PX_MIN - 2, 22);
-      const tachado = c.estado === 'no_presentado' ? 'text-decoration:line-through;opacity:.6;' : c.estado === 'terminada' ? 'opacity:.55;' : '';
-      return `<div data-c="${c.id}" style="position:absolute;left:2px;right:2px;top:${top}px;height:${hh}px;background:${p.color}30;border-left:5px solid ${c.estado === 'reservada' ? p.color : ec};border-radius:8px;padding:3px 5px;font-size:12px;overflow:hidden;cursor:pointer;${tachado}">
-        <b>${hm(c.hora)} ${esc(c.nombre)}</b>${c.origen === 'web' ? ' 🌐' : ''}<br><span>${esc(c.servicio_nombre)}</span>${c.estado !== 'reservada' ? `<br><span style="color:${ec};font-weight:700">${et}</span>` : ''}</div>`;
-    }).join('');
-    return `<div style="flex:1;min-width:110px"><div style="text-align:center;font-weight:900;padding:7px 0;margin:0 2px 4px;border-radius:10px;background:${p.color};color:#000">${esc(p.nombre)}</div>
-      <div class="colp" data-p="${p.id}" style="position:relative;height:${alto}px;border-left:1px solid var(--ln)">${cerradoBg()}${lineas}${bl}${cs}</div></div>`;
-  };
-
-  const canceladas = citas.filter(c => c.estado === 'cancelada');
-  v.innerHTML = `<div class="card" style="padding:10px">
-      <div class="row" style="flex-wrap:nowrap"><button class="btn sec sm" id="ant" style="flex:0">‹</button>
-      <button class="btn sec sm" id="fsel">${fechaLarga(I.fecha)}</button>
-      <button class="btn sec sm" id="sigd" style="flex:0">›</button>${I.fecha !== hoyStr() ? '<button class="btn sm" id="hoy" style="flex:0">Hoy</button>' : ''}</div>
-      <div class="row" style="margin-top:10px"><div class="stat"><b>${vivas.length}</b><span>CITAS</span></div><div class="stat"><b style="color:var(--bad)">${canceladas.length}</b><span>CANCELADAS</span></div></div>
-      ${h?.cerrado ? '<div class="banner" style="margin:8px 0 0">La barbería está cerrada este día (según el horario).</div>' : ''}</div>
-    <div class="card" style="padding:8px;overflow-x:auto"><div style="display:flex;min-width:${60 + pels.length * 110}px">
-      <div style="width:44px;flex:0 0 44px"><div style="height:40px"></div><div style="position:relative;height:${alto}px">${horasCol}</div></div>
-      ${pels.map(col).join('')}</div>
-      <p class="mut" style="margin:8px 0 0">Toca un hueco para crear cita · toca una cita para gestionarla · 🌐 = reservada por la web</p></div>
-    ${canceladas.length ? `<div class="card"><h3 style="margin-top:0">Canceladas este día</h3>${canceladas.map(c => `<div class="mut">${hm(c.hora)} · ${esc(c.nombre)} · ${esc(c.servicio_nombre)} · ${c.motivo_cancelacion === 'cliente' ? 'por el cliente' : 'por la barbería'}</div>`).join('')}</div>` : ''}`;
-
-  $('#ant').onclick = () => { I.fecha = addDays(I.fecha, -1); pintarAgenda(); };
-  $('#sigd').onclick = () => { I.fecha = addDays(I.fecha, 1); pintarAgenda(); };
-  if ($('#hoy')) $('#hoy').onclick = () => { I.fecha = hoyStr(); pintarAgenda(); };
-  $('#fsel').onclick = () => { const m = modal('<h2>Ir a un día</h2><div id="mc"></div>'); calendario($('#mc', m), { sel: I.fecha, onPick: f => { I.fecha = f; m.remove(); pintarAgenda(); } }); };
-  $$('[data-c]').forEach(e => e.onclick = ev => { ev.stopPropagation(); abrirCita(+e.dataset.c); });
-  $$('.colp').forEach(e => e.onclick = ev => {
-    const y = ev.clientY - e.getBoundingClientRect().top;
-    const m = desde + Math.floor(y / PX_MIN / CONFIG.INTERVALO_MIN) * CONFIG.INTERVALO_MIN;
-    pintarNueva({ fecha: I.fecha, hora: toHHMM(m), peluquero_id: +e.dataset.p }); I.tab = 'nueva';
-    $$('.tabs.main button').forEach(b => b.classList.toggle('on', b.dataset.t === 'nueva'));
-  });
+function resumen() {
+  const pel = S.peluqueros.find(p => p.id == (S.sel.pelFinal || S.sel.pel));
+  return `<div class="banner">${S.sel.serv.map(id => icono(serv(id).nombre)).join(' ')} <b>${esc(nomServ())}</b> · ${totDur()} min · <b>${euro(totPrecio())}</b>${pel ? `<br>💈 con ${esc(pel.nombre)}` : ''}${S.sel.hora ? `<br>📅 ${fechaLarga(S.sel.fecha)} a las <b>${S.sel.hora}</b>` : ''}</div>`;
 }
 
-async function abrirCita(id) {
-  const c = I.citas.find(x => x.id == id); if (!c) return;
-  let cli = null, hist = [];
-  if (c.telefono) { hist = await DB.sel('citas', { eq: { telefono: c.telefono } }); cli = (await DB.sel('clientes', { eq: { telefono: c.telefono } }))[0]; }
-  const visitas = hist.filter(x => ['terminada', 'llego'].includes(x.estado)).length;
-  const noShow = hist.filter(x => x.estado === 'no_presentado').length;
-  const [et, ec] = ESTADOS[c.estado];
-  const tel = c.telefono ? `<a href="tel:${c.telefono}">📞 ${c.telefono}</a> · <a target="_blank" href="https://wa.me/${c.telefono.startsWith('+') ? c.telefono.slice(1) : '34' + c.telefono}">WhatsApp</a>` : '';
-  const m = modal(`<div class="row" style="justify-content:space-between"><h2 style="margin:0">${esc(c.nombre)}</h2><span class="pill" style="background:${ec};color:#fff;flex:0">${et}</span></div>
-    <p>${tel}</p>
-    <p><b>${esc(c.servicio_nombre)}</b> · ${euro(c.precio)}<br><span>${fechaLarga(c.fecha)}</span> · ${hm(c.hora)}–${toHHMM(toMin(c.hora) + c.duracion_min)} · ${esc(pelNom(c.peluquero_id))}</p>
-    ${c.notas ? `<div class="banner">📝 ${esc(c.notas)}</div>` : ''}
-    ${cli?.alergias ? `<div class="banner red">⚠️ Ojo: <b>${esc(cli.alergias)}</b></div>` : ''}
-    ${cli?.formula_color ? `<div class="banner blue">✂️ Cómo se corta: <b>${esc(cli.formula_color)}</b></div>` : ''}
-    <p class="mut">${visitas} visitas${noShow ? ` · <b style="color:var(--warn)">⚠️ ${noShow} no presentado${noShow > 1 ? 's' : ''}</b>` : ''}${c.origen === 'web' ? ' · reservó por la web' : ''}</p>
-    <div class="row" style="margin-bottom:8px">
-      ${c.estado === 'reservada' ? '<button class="btn ok" data-a="llego">Ha llegado</button>' : ''}
-      ${['reservada', 'llego'].includes(c.estado) ? '<button class="btn" data-a="terminada">Terminada</button>' : ''}
-    </div>
-    <div class="row" style="margin-bottom:8px">
-      ${c.estado === 'reservada' ? '<button class="btn warn sm" data-a="no_presentado">No presentado</button><button class="btn bad sm" data-a="cancelar">Cancelar</button>' : ''}
-      ${['reservada', 'llego'].includes(c.estado) ? '<button class="btn sec sm" data-a="mover">Mover</button>' : ''}
-      ${c.estado !== 'reservada' ? '<button class="btn sec sm" data-a="reset">Volver a reservada</button>' : ''}
-    </div>
-    <div class="row">${c.telefono ? '<button class="btn sec sm" data-a="ficha">Ficha de cliente</button>' : ''}<button class="btn sec sm" data-a="cerrar">Cerrar</button></div>`);
-  $$('[data-a]', m).forEach(b => b.onclick = async () => {
-    const a = b.dataset.a;
-    if (a === 'cerrar') return m.remove();
-    if (a === 'ficha') { m.remove(); irTab('clientes'); return abrirFicha(cli?.id, c.telefono); }
-    if (a === 'mover') { m.remove(); return moverCita(c); }
-    if (a === 'cancelar') {
-      m.remove(); const mm = modal(`<h2>Cancelar cita</h2><p>${esc(c.nombre)} · ${hm(c.hora)}</p><p>¿Quién cancela?</p><div class="row"><button class="btn sec" data-m="cliente">El cliente</button><button class="btn sec" data-m="salon">Nosotros</button></div>`);
-      $$('[data-m]', mm).forEach(x => x.onclick = async () => { await DB.upd('citas', c.id, { estado: 'cancelada', motivo_cancelacion: x.dataset.m }); mm.remove(); toast('Cita cancelada'); pintarAgenda(); });
-      return;
-    }
-    const patch = a === 'reset' ? { estado: 'reservada', motivo_cancelacion: null, llegada_at: null } : { estado: a };
-    if (a === 'llego') patch.llegada_at = new Date().toISOString();
-    await DB.upd('citas', c.id, patch); m.remove(); pintarAgenda();
-  });
-}
-
-async function moverCita(c) {
-  const m = modal(`<h2>Mover cita de ${esc(c.nombre)}</h2><p class="mut">${esc(c.servicio_nombre)} · ${c.duracion_min} min</p>
-    <label>Barbero</label><select id="mp">${pelsActivos().map(p => `<option value="${p.id}" ${p.id == c.peluquero_id ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('')}</select>
-    <label>Día</label><input type="date" id="mf" value="${c.fecha}">
-    <label>Hora</label><select id="mh"></select>
-    <div class="row" style="margin-top:12px"><button class="btn sec" data-x>Cancelar</button><button class="btn" data-ok>Mover</button></div>`);
-  const horas = async () => {
-    const f = $('#mf', m).value, p = +$('#mp', m).value;
-    const [oc, bl] = await Promise.all([DB.ocupados(f, f), DB.sel('bloqueos', { eq: { fecha: f } })]);
-    const hs = horasLibres({ fecha: f, duracion: c.duracion_min, peluquero: p, horario: horarioDe(f), bloqueos: bl, ocupados: oc.filter(o => !(o.fecha === c.fecha && hm(o.hora) === hm(c.hora) && o.peluquero_id == c.peluquero_id)), peluqueros: pelsActivos(), margenHoy: false });
-    $('#mh', m).innerHTML = hs.length ? hs.map(h => `<option ${h.hora === hm(c.hora) ? 'selected' : ''}>${h.hora}</option>`).join('') : '<option value="">Sin huecos</option>';
-  };
-  $('#mp', m).onchange = horas; $('#mf', m).onchange = horas; horas();
-  $('[data-x]', m).onclick = () => m.remove();
-  $('[data-ok]', m).onclick = async () => {
-    const hora = $('#mh', m).value; if (!hora) return toast('Elige una hora libre');
-    await DB.upd('citas', c.id, { fecha: $('#mf', m).value, hora, peluquero_id: +$('#mp', m).value });
-    m.remove(); toast('Cita movida'); I.fecha = $('#mf', m).value; pintarAgenda();
-  };
-}
-
-// ============================================================= NUEVA CITA
-async function pintarNueva(pre = {}) {
-  const v = $('#vista');
-  const st = { serv: [], fecha: pre.fecha || I.fecha, pel: pre.peluquero_id || pelsActivos()[0]?.id, hora: pre.hora || '', cliente: pre.cliente || null };
-  v.innerHTML = `<div class="card"><h2>Nueva cita</h2>
-    <label>Cliente (busca por nombre o teléfono)</label><input id="nb" placeholder="Escribe para buscar…" autocomplete="off" value="${esc(st.cliente?.nombre || '')}"><div id="sug"></div>
-    <div class="row"><div><label>Nombre</label><input id="nn" value="${esc(st.cliente?.nombre || '')}"></div><div><label>Teléfono</label><input id="nt" type="tel" value="${esc(st.cliente?.telefono || '')}"></div></div>
-    <label>Email (opcional, para mandar confirmación)</label><input id="ne" type="email" value="${esc(st.cliente?.email || '')}">
-    <label>Servicios</label><div class="chips" id="ns">${I.servicios.filter(s => s.activo).map(s => `<button class="chip" data-s="${s.id}">${icono(s.nombre)} ${esc(s.nombre)}</button>`).join('')}</div>
-    <div class="row"><div><label>Duración (min)</label><input id="nd" type="number" min="5" step="5" value="30"></div><div><label>Precio (€)</label><input id="npr" type="number" step="0.5" value="0"></div></div>
-    <div class="row"><div><label>Barbero</label><select id="np">${pelsActivos().map(p => `<option value="${p.id}" ${p.id == st.pel ? 'selected' : ''}>${esc(p.nombre)}</option>`).join('')}</select></div><div><label>Día</label><input id="nf" type="date" value="${st.fecha}"></div></div>
-    <label>Hora</label><div class="chips" id="nh"></div>
-    <label><input type="checkbox" id="nlib"> Poner a otra hora (fuera de los huecos)</label><input id="nhl" type="time" step="300" style="display:none" value="${st.hora}">
-    <label>Notas</label><textarea id="nx"></textarea>
-    <button class="btn full" id="ng" style="margin-top:12px">Guardar cita</button></div>`;
-
-  const recalc = () => {
-    const ss = st.serv.map(id => I.servicios.find(s => s.id == id));
-    if (ss.length) { $('#nd').value = ss.reduce((a, s) => a + s.duracion_min, 0); $('#npr').value = ss.reduce((a, s) => a + Number(s.precio || 0), 0); }
-    horas();
-  };
-  const horas = async () => {
-    const f = $('#nf').value, p = +$('#np').value, d = +$('#nd').value || 30;
-    const [oc, bl] = await Promise.all([DB.ocupados(f, f), DB.sel('bloqueos', { eq: { fecha: f } })]);
-    const hs = horasLibres({ fecha: f, duracion: d, peluquero: p, horario: horarioDe(f), bloqueos: bl, ocupados: oc, peluqueros: pelsActivos(), margenHoy: false });
-    if (st.hora && !hs.some(h => h.hora === st.hora) && !$('#nlib').checked) st.hora = '';
-    $('#nh').innerHTML = hs.length ? hs.map(h => `<button class="chip ${h.hora === st.hora ? 'on' : ''}" data-h="${h.hora}">${h.hora}</button>`).join('') : '<span class="mut">Sin huecos libres este día para este barbero.</span>';
-    $$('[data-h]', $('#nh')).forEach(b => b.onclick = () => { st.hora = b.dataset.h; $('#nhl').value = st.hora; horas(); });
-  };
-  $$('[data-s]', $('#ns')).forEach(b => b.onclick = () => { const id = +b.dataset.s; st.serv = st.serv.includes(id) ? st.serv.filter(x => x !== id) : [...st.serv, id]; b.classList.toggle('on'); recalc(); });
-  $('#np').onchange = horas; $('#nf').onchange = horas; $('#nd').onchange = horas;
-  $('#nlib').onchange = () => { $('#nhl').style.display = $('#nlib').checked ? '' : 'none'; };
-  horas();
-
-  // Autocompletar cliente
-  let tm; $('#nb').oninput = () => {
-    clearTimeout(tm); tm = setTimeout(async () => {
-      const q = $('#nb').value.trim().toLowerCase(); if (q.length < 2) return $('#sug').innerHTML = '';
-      const todos = await DB.sel('clientes', { order: 'nombre' });
-      const r = todos.filter(c => c.nombre.toLowerCase().includes(q) || (c.telefono || '').includes(q)).slice(0, 6);
-      $('#sug').innerHTML = `<div class="list" style="margin-top:6px">${r.map(c => `<div class="it" data-cl="${c.id}"><div><b>${esc(c.nombre)}</b><div class="mut">${esc(c.telefono || '')}</div></div>${c.alergias ? '<span title="Alergias">⚠️</span>' : ''}</div>`).join('') || '<div class="mut">Cliente nuevo: rellena nombre y teléfono abajo.</div>'}</div>`;
-      $$('[data-cl]').forEach(e => e.onclick = () => { const c = r.find(x => x.id == e.dataset.cl); st.cliente = c; $('#nn').value = c.nombre; $('#nt').value = c.telefono || ''; $('#ne').value = c.email || ''; $('#nb').value = c.nombre; $('#sug').innerHTML = c.alergias ? `<div class="banner" style="margin-top:6px">⚠️ Alergias: ${esc(c.alergias)}</div>` : ''; });
-    }, 250);
-  };
-
-  $('#ng').onclick = async () => {
-    const nombre = $('#nn').value.trim(), telefono = normTel($('#nt').value), hora = $('#nlib').checked ? $('#nhl').value : st.hora;
-    if (!nombre) return toast('Falta el nombre');
-    if (!hora) return toast('Elige una hora');
-    const ss = st.serv.map(id => I.servicios.find(s => s.id == id));
-    const p = { fecha: $('#nf').value, hora, duracion: +$('#nd').value || 30, peluquero_id: +$('#np').value, servicio_ids: st.serv, servicio_nombre: ss.map(s => s.nombre).join(' + ') || 'Cita', precio: +$('#npr').value || 0, nombre, telefono, email: $('#ne').value.trim(), notas: $('#nx').value.trim(), origen: 'manual' };
-    const r = await DB.reservar(p);
-    if (!r.ok) {
-      if (r.error === 'ocupado' || r.error === 'bloqueado') {
-        if (!await confirmar(`${pelNom(p.peluquero_id)} ya tiene algo a esa hora. ¿Guardarla igualmente (solapada)?`, 'Guardar igual')) return;
-        await DB.ins('citas', { fecha: p.fecha, hora: p.hora, duracion_min: p.duracion, peluquero_id: p.peluquero_id, servicio_ids: p.servicio_ids, servicio_nombre: p.servicio_nombre, precio: p.precio, nombre, telefono, email: p.email || null, notas: p.notas, origen: 'manual' });
-      } else return toast('No se ha podido guardar: ' + r.error);
-    }
-    if (p.email) enviarEmail({ to_email: p.email, nombre, fecha: fechaLarga(p.fecha), hora: p.hora, servicio: p.servicio_nombre, peluquero: pelNom(p.peluquero_id), precio: euro(p.precio) });
-    toast('✅ Cita guardada'); I.fecha = p.fecha; irTab('agenda');
-  };
-}
-
-// ================================================================ CLIENTES
-async function pintarClientes() {
-  const v = $('#vista');
-  const [cls, citas] = await Promise.all([DB.sel('clientes', { order: 'nombre' }), DB.sel('citas')]);
-  const stats = tel => { const h = citas.filter(c => c.telefono === tel); return { vis: h.filter(c => ['terminada', 'llego'].includes(c.estado)).length, ult: h.filter(c => c.estado === 'terminada').map(c => c.fecha).sort().pop() }; };
-  v.innerHTML = `<div class="card"><div class="row"><h2 style="margin:0">Clientes (${cls.length})</h2><button class="btn sm" id="cnuevo" style="flex:0">+ Nuevo</button></div>
-    <input id="cq" placeholder="Buscar por nombre o teléfono" style="margin-top:10px"><div class="list" id="cl" style="margin-top:10px"></div></div>`;
-  const pintar = () => {
-    const q = $('#cq').value.trim().toLowerCase();
-    const r = cls.filter(c => !q || c.nombre.toLowerCase().includes(q) || (c.telefono || '').includes(q));
-    $('#cl').innerHTML = r.map(c => { const s = stats(c.telefono); return `<div class="it" data-id="${c.id}"><div><b>${esc(c.nombre)}</b> ${s.vis >= 5 ? '<span class="pill">⭐ VIP</span>' : ''} ${c.alergias ? '⚠️' : ''}<div class="mut">${esc(c.telefono || '')}${s.ult ? ' · última vez ' + fechaCorta(s.ult) : ''}</div></div><span class="mut">${s.vis} visitas</span></div>`; }).join('') || '<p class="mut">Sin resultados.</p>';
-    $$('[data-id]', $('#cl')).forEach(e => e.onclick = () => abrirFicha(+e.dataset.id));
-  };
-  $('#cq').oninput = pintar; pintar();
-  $('#cnuevo').onclick = () => abrirFicha(null);
-}
-
-async function abrirFicha(id, telefono) {
-  let c = id ? (await DB.sel('clientes', { eq: { id } }))[0] : null;
-  if (!c && telefono) c = (await DB.sel('clientes', { eq: { telefono } }))[0];
-  c = c || { nombre: '', telefono: telefono || '', email: '' };
-  const hist = c.telefono ? (await DB.sel('citas', { eq: { telefono: c.telefono }, order: 'fecha', desc: true })) : [];
-  const hechas = hist.filter(x => x.estado === 'terminada');
-  const gasto = hechas.reduce((s, x) => s + Number(x.precio || 0), 0);
-  const noShow = hist.filter(x => x.estado === 'no_presentado').length;
-  const proxima = hist.filter(x => x.estado === 'reservada' && x.fecha >= hoyStr()).pop();
-  const m = modal(`<h2>${c.id ? 'Ficha de cliente' : 'Nuevo cliente'}</h2>
-    ${c.id ? `<div class="row mut" style="margin-bottom:6px"><span>✂️ ${hechas.length} visitas</span><span>💶 ${euro(gasto)}</span>${noShow ? `<span style="color:var(--warn)">⚠️ ${noShow} no presentado</span>` : ''}</div>` : ''}
-    ${proxima ? `<div class="banner">Próxima cita: <b>${fechaCorta(proxima.fecha)} ${hm(proxima.hora)}</b> · ${esc(proxima.servicio_nombre)}</div>` : ''}
-    <label>Nombre</label><input id="fn" value="${esc(c.nombre)}">
-    <div class="row"><div><label>Teléfono</label><input id="ft" type="tel" value="${esc(c.telefono || '')}"></div><div><label>Email</label><input id="fe" type="email" value="${esc(c.email || '')}"></div></div>
-    <label>✂️ Cómo se corta</label><textarea id="fc" placeholder="Ej. degradado del 0 al 2, arriba tijera, barba al 3">${esc(c.formula_color || '')}</textarea>
-    <label>⚠️ Alergias / piel sensible</label><input id="fa" value="${esc(c.alergias || '')}" placeholder="Ej. irritación con navaja, alergia a tintes">
-    <label>Notas</label><textarea id="fx" placeholder="Preferencias, de qué equipo es, lo que sea…">${esc(c.notas || '')}</textarea>
-    <div class="row" style="margin-top:12px"><button class="btn sec" data-x>Cerrar</button>${c.id ? '<button class="btn sec" data-cita>+ Cita</button>' : ''}<button class="btn" data-ok>Guardar</button></div>
-    ${hist.length ? `<h3>Historial</h3><table>${hist.slice(0, 30).map(x => `<tr><td>${fechaCorta(x.fecha)}</td><td>${esc(x.servicio_nombre)}<div class="mut">${esc(pelNom(x.peluquero_id))}</div></td><td><span class="pill" style="background:${ESTADOS[x.estado][1]};color:#fff">${ESTADOS[x.estado][0]}</span></td></tr>`).join('')}</table>` : ''}`);
-  $('[data-x]', m).onclick = () => m.remove();
-  if ($('[data-cita]', m)) $('[data-cita]', m).onclick = () => { m.remove(); I.tab = 'nueva'; $$('.tabs.main button').forEach(b => b.classList.toggle('on', b.dataset.t === 'nueva')); pintarNueva({ cliente: c }); };
-  $('[data-ok]', m).onclick = async () => {
-    const row = { nombre: $('#fn', m).value.trim(), telefono: normTel($('#ft', m).value) || null, email: $('#fe', m).value.trim() || null, alergias: $('#fa', m).value.trim() || null, formula_color: $('#fc', m).value.trim() || null, notas: $('#fx', m).value.trim() || null };
-    if (!row.nombre) return toast('Falta el nombre');
-    try { c.id ? await DB.upd('clientes', c.id, row) : await DB.ins('clientes', row); m.remove(); toast('Ficha guardada'); if (I.tab === 'clientes') pintarClientes(); }
-    catch (e) { toast(String(e.message || e).includes('duplicate') ? 'Ya hay un cliente con ese teléfono' : 'Error al guardar'); }
-  };
-}
-
-// =================================================================== ADMIN
-function pintarAdmin() {
-  const v = $('#vista');
-  if (!I.admin) {
-    v.innerHTML = `<div class="card" style="max-width:380px;margin:30px auto"><h2>🔒 Administrador</h2><input type="password" id="ap" placeholder="Contraseña"><button class="btn full" id="ab" style="margin-top:10px">Entrar</button>${DEMO ? `<p class="mut">Demo: ${CONFIG.ADMIN_PASSWORD}</p>` : ''}</div>`;
-    const ok = () => { if ($('#ap').value === CONFIG.ADMIN_PASSWORD) { I.admin = true; pintarAdmin(); } else toast('Contraseña incorrecta'); };
-    $('#ab').onclick = ok; $('#ap').onkeydown = e => e.key === 'Enter' && ok(); return;
+async function render() {
+  const a = $('#app');
+  if (S.paso === 1) {
+    a.innerHTML = `${LOGO ? `<div class="hero"><img src="${LOGO}" alt="${esc(CONFIG.NOMBRE)}"></div>` : ''}<div class="card">${cabecera('¿Qué te hacemos?')}
+      <div class="grid2">${S.servicios.map(s => `<div class="tile ${S.sel.serv.includes(s.id) ? 'on' : ''}" data-s="${s.id}"><div class="ico">${icono(s.nombre)}</div><div class="t">${esc(s.nombre)}</div><div class="p">${euro(s.precio)}</div><div class="d">${s.duracion_min} min</div></div>`).join('')}</div></div>
+      <button class="btn full big" id="sig" ${S.sel.serv.length ? '' : 'disabled'}>${S.sel.serv.length ? `Siguiente · ${euro(totPrecio())} →` : 'Elige un servicio'}</button>`;
+    $$('[data-s]').forEach(e => e.onclick = () => { const id = +e.dataset.s; S.sel.serv = S.sel.serv.includes(id) ? S.sel.serv.filter(x => x !== id) : [...S.sel.serv, id]; render(); });
+    $('#sig').onclick = () => ir(2);
   }
-  const subs = { caja: '💶 Caja', servicios: 'Servicios', peluqueros: 'Barberos', horario: 'Horario', bloqueos: 'Vacaciones y bloqueos', ajustes: 'Reservas online', informes: 'Informes' };
-  v.innerHTML = `<div class="tabs">${Object.entries(subs).map(([k, t]) => `<button data-s="${k}" class="${I.adminTab === k ? 'on' : ''}">${t}</button>`).join('')}</div><div id="adm"></div>`;
-  $$('[data-s]', v).forEach(b => b.onclick = () => { I.adminTab = b.dataset.s; pintarAdmin(); });
-  ({ caja: admCaja, servicios: admServicios, peluqueros: admPeluqueros, horario: admHorario, bloqueos: admBloqueos, ajustes: admAjustes, informes: admInformes })[I.adminTab]();
+  else if (S.paso === 2) {
+    a.innerHTML = `<div class="card">${cabecera('¿Con quién?')}${resumen()}
+      <div class="grid2"><div class="tile" data-p=""><div class="avatar" style="background:var(--c2)">⚡</div><div class="t">Me da igual</div><div class="d">El primero libre</div></div>
+      ${S.peluqueros.map(p => `<div class="tile" data-p="${p.id}"><div class="avatar" style="background:${p.color}">${esc(p.nombre[0])}</div><div class="t">${esc(p.nombre)}</div></div>`).join('')}</div></div>`;
+    $$('[data-p]').forEach(e => e.onclick = async () => { S.sel.pel = e.dataset.p ? +e.dataset.p : null; S.sel.fecha = null; S.sel.hora = null; await cargarHuecos(); ir(3); });
+  }
+  else if (S.paso === 3) {
+    const dias = []; for (let i = 0; i < CONFIG.DIAS_MAX && dias.length < 14; i++) { const f = addDays(hoyStr(), i); if (libresDia(f).length) dias.push(f); }
+    if (!S.sel.fecha && dias.length) S.sel.fecha = dias[0];
+    const primero = dias.length ? libresDia(dias[0])[0] : null;
+    const etiqueta = f => f === hoyStr() ? 'Hoy' : f === addDays(hoyStr(), 1) ? 'Mañana' : DIAS[parseYmd(f).getDay()].slice(0, 3);
+    a.innerHTML = `<div class="card">${cabecera('¿Cuándo?')}${resumen()}
+      ${primero ? `<button class="btn full big blue" id="ya">⚡ Lo antes posible: ${etiqueta(dias[0])} ${primero.hora}</button>` : '<p>No hay huecos libres en los próximos días. Prueba con otro barbero o llámanos.</p>'}
+      ${dias.length ? `<h3>O elige día</h3><div class="days">${dias.map(f => `<button data-f="${f}" class="${f === S.sel.fecha ? 'on' : ''}"><small>${etiqueta(f)}</small><b>${parseYmd(f).getDate()}</b><small>${MESES[parseYmd(f).getMonth()].slice(0, 3)}</small></button>`).join('')}</div>
+      <button class="btn sec sm" id="otro">📅 Otro día</button>` : ''}</div>
+      <div class="card" id="horas"></div>`;
+    if (primero) $('#ya').onclick = () => elegirHora(dias[0], primero);
+    $$('[data-f]').forEach(b => b.onclick = () => { S.sel.fecha = b.dataset.f; render(); });
+    if ($('#otro')) $('#otro').onclick = () => {
+      const m = modal('<h2>Elige día</h2><div id="mc"></div>');
+      calendario($('#mc', m), { sel: S.sel.fecha, min: hoyStr(), max: addDays(hoyStr(), CONFIG.DIAS_MAX), deshabilitar: f => !libresDia(f).length, onPick: f => { S.sel.fecha = f; m.remove(); render(); } });
+    };
+    pintarHoras();
+  }
+  else if (S.paso === 4) {
+    a.innerHTML = `<div class="card">${cabecera('Tus datos')}${resumen()}
+      <label>Nombre</label><input id="fn" autocomplete="name" value="${esc(guardado.nombre || '')}">
+      <label>Teléfono</label><input id="ft" type="tel" autocomplete="tel" inputmode="tel" value="${esc(guardado.telefono || '')}">
+      <label>Email <span style="font-weight:400">(opcional, te llega la confirmación)</span></label><input id="fe" type="email" autocomplete="email" value="${esc(guardado.email || '')}">
+      <input class="hp" id="hp" tabindex="-1" autocomplete="off"></div>
+      <button class="btn full big ok" id="ok">✅ Reservar cita</button>`;
+    $('#ok').onclick = reservar;
+  }
+  if ($('#atr')) $('#atr').onclick = () => ir(S.paso - 1);
 }
 
-async function admCaja() {
-  I.fechaCaja = I.fechaCaja || hoyStr();
-  const f = I.fechaCaja;
-  const cs = await DB.sel('citas', { eq: { fecha: f } });
-  const suma = arr => arr.reduce((s, c) => s + Number(c.precio || 0), 0);
-  const previstas = cs.filter(c => ['reservada', 'llego', 'terminada'].includes(c.estado));
-  const hechas = cs.filter(c => c.estado === 'terminada');
-  const pend = cs.filter(c => ['reservada', 'llego'].includes(c.estado));
-  const perdido = cs.filter(c => c.estado === 'no_presentado' || (c.estado === 'cancelada' && c.motivo_cancelacion === 'cliente'));
-  $('#adm').innerHTML = `<div class="card">
-    <div class="row" style="flex-wrap:nowrap"><button class="btn sec sm" id="ca" style="flex:0">‹</button><button class="btn sec sm" id="cf">${fechaLarga(f)}</button><button class="btn sec sm" id="cs" style="flex:0">›</button>${f !== hoyStr() ? '<button class="btn sm" id="ch" style="flex:0">Hoy</button>' : ''}</div>
-    <div class="row" style="margin-top:12px"><div class="stat"><b>${euro(suma(previstas))}</b><span>PREVISTO</span></div><div class="stat"><b style="color:var(--ok)">${euro(suma(hechas))}</b><span>HECHO</span></div></div>
-    <div class="row" style="margin-top:8px"><div class="stat"><b style="color:var(--c2)">${euro(suma(pend))}</b><span>PENDIENTE</span></div><div class="stat"><b style="color:var(--bad)">${euro(suma(perdido))}</b><span>PERDIDO</span></div></div>
-    <p class="mut">Hecho = citas marcadas como terminadas. Perdido = no presentados y cancelaciones del cliente.</p>
-    <h3>Por barbero</h3><table>${pelsActivos().map(p => { const x = previstas.filter(c => c.peluquero_id == p.id), y = hechas.filter(c => c.peluquero_id == p.id); return `<tr><td><b style="color:${p.color}">${esc(p.nombre)}</b></td><td>${x.length} citas</td><td>Previsto <b>${euro(suma(x))}</b></td><td>Hecho <b style="color:var(--ok)">${euro(suma(y))}</b></td></tr>`; }).join('')}</table>
-    ${previstas.length ? `<h3>Detalle</h3><table>${previstas.sort((a, b) => a.hora > b.hora ? 1 : -1).map(c => `<tr><td>${hm(c.hora)}</td><td>${esc(c.nombre)}<div class="mut">${esc(c.servicio_nombre)}</div></td><td><b>${euro(c.precio)}</b></td><td><span class="pill" style="background:${ESTADOS[c.estado][1]};color:#fff">${ESTADOS[c.estado][0]}</span></td></tr>`).join('')}</table>` : '<p class="mut">No hay citas este día.</p>'}</div>`;
-  $('#ca').onclick = () => { I.fechaCaja = addDays(f, -1); admCaja(); };
-  $('#cs').onclick = () => { I.fechaCaja = addDays(f, 1); admCaja(); };
-  if ($('#ch')) $('#ch').onclick = () => { I.fechaCaja = hoyStr(); admCaja(); };
-  $('#cf').onclick = () => { const m = modal('<h2>Elige día</h2><div id="mc"></div>'); calendario($('#mc', m), { sel: f, onPick: d => { I.fechaCaja = d; m.remove(); admCaja(); } }); };
+async function cargarHuecos() {
+  const hasta = addDays(hoyStr(), CONFIG.DIAS_MAX);
+  [S.ocupados, S.bloqueos] = await Promise.all([DB.ocupados(hoyStr(), hasta), DB.sel('bloqueos', { gte: { fecha: hoyStr() } })]);
+}
+function libresDia(f) {
+  return horasLibres({ fecha: f, duracion: totDur(), peluquero: S.sel.pel, horario: S.horarios.find(h => h.dia_semana === parseYmd(f).getDay()), bloqueos: S.bloqueos, ocupados: S.ocupados, peluqueros: S.peluqueros });
+}
+function elegirHora(fecha, h) {
+  S.sel.fecha = fecha; S.sel.hora = h.hora; S.sel.pelFinal = S.sel.pel || elegirPeluquero(h.libres, fecha, S.ocupados); ir(4);
+}
+function pintarHoras() {
+  const el = $('#horas'); if (!S.sel.fecha) { el.style.display = 'none'; return; }
+  const hs = libresDia(S.sel.fecha);
+  const grupo = (t, arr) => arr.length ? `<h3>${t}</h3><div class="chips">${arr.map(h => `<button class="chip" data-h="${h.hora}">${h.hora}</button>`).join('')}</div>` : '';
+  el.innerHTML = `<h2 style="margin-bottom:0">${fechaLarga(S.sel.fecha)}</h2>` + (hs.length ? grupo('☀️ Mañana', hs.filter(h => h.hora < '15:00')) + grupo('🌙 Tarde', hs.filter(h => h.hora >= '15:00')) : '<p class="mut">No quedan huecos este día.</p>');
+  $$('[data-h]', el).forEach(b => b.onclick = () => elegirHora(S.sel.fecha, hs.find(x => x.hora === b.dataset.h)));
 }
 
-async function admServicios() {
-  await cargarBase();
-  $('#adm').innerHTML = `<div class="card"><h2>Servicios</h2><p class="mut">"Web" = se puede reservar online. Los desactivados no salen en ningún sitio.</p>
-    ${I.servicios.map(s => `<div class="row" data-id="${s.id}" style="margin-bottom:8px;border-bottom:1px solid var(--ln);padding-bottom:8px">
-      <input data-k="nombre" value="${esc(s.nombre)}" style="flex:3;min-width:150px"><input data-k="duracion_min" type="number" step="5" value="${s.duracion_min}" title="min" style="flex:1;min-width:60px"><input data-k="precio" type="number" step="0.5" value="${s.precio}" title="€" style="flex:1;min-width:60px">
-      <label style="flex:0;margin:0;white-space:nowrap"><input type="checkbox" data-k="online" ${s.online !== false ? 'checked' : ''}> Web</label>
-      <label style="flex:0;margin:0;white-space:nowrap"><input type="checkbox" data-k="activo" ${s.activo ? 'checked' : ''}> Activo</label></div>`).join('')}
-    <button class="btn" id="sg">Guardar cambios</button>
-    <h3>Añadir servicio</h3><div class="row"><input id="sn" placeholder="Nombre" style="flex:3"><input id="sd" type="number" placeholder="min" step="5" style="flex:1"><input id="sp" type="number" placeholder="€" step="0.5" style="flex:1"><button class="btn" id="sa" style="flex:0">Añadir</button></div></div>`;
-  $('#sg').onclick = async () => {
-    for (const r of $$('[data-id]', $('#adm'))) {
-      const v = k => $(`[data-k=${k}]`, r); await DB.upd('servicios', +r.dataset.id, { nombre: v('nombre').value, duracion_min: +v('duracion_min').value, precio: +v('precio').value, online: v('online').checked, activo: v('activo').checked });
-    } toast('Guardado'); admServicios();
+async function reservar() {
+  if ($('#hp').value) return; // bot
+  const nombre = $('#fn').value.trim(), telefono = normTel($('#ft').value), email = $('#fe').value.trim();
+  if (nombre.length < 2) return toast('Pon tu nombre');
+  if (telefono.replace('+', '').length < 9) return toast('Revisa el teléfono');
+  if (email && !/^\S+@\S+\.\S+$/.test(email)) return toast('Revisa el email');
+  const b = $('#ok'); b.disabled = true; b.textContent = 'Reservando…';
+  try {
+    const r = await DB.reservar({ fecha: S.sel.fecha, hora: S.sel.hora, duracion: totDur(), peluquero_id: S.sel.pelFinal, servicio_ids: S.sel.serv, servicio_nombre: nomServ(), precio: totPrecio(), nombre, telefono, email, notas: '', origen: 'web' });
+    if (!r.ok) {
+      const m = { ocupado: 'Vaya, alguien acaba de coger esa hora. Elige otra.', bloqueado: 'Esa hora ya no está disponible. Elige otra.', cerrado: 'Las reservas online están pausadas ahora mismo.', spam: 'Has hecho varias reservas seguidas. Espera unos minutos o llámanos.', pasado: 'Esa hora ya ha pasado.' }[r.error] || 'No se ha podido reservar.';
+      toast(m, 4000);
+      if (r.error === 'cerrado') return cerrado();
+      await cargarHuecos(); S.sel.hora = null; return ir(3);
+    }
+    try { localStorage.setItem('cliente', JSON.stringify({ nombre, telefono, email })); } catch (e) { }
+    const pel = S.peluqueros.find(p => p.id == S.sel.pelFinal);
+    const mail = await enviarEmail({ to_email: email, nombre, fecha: fechaLarga(S.sel.fecha), hora: S.sel.hora, servicio: nomServ(), peluquero: pel?.nombre || '', precio: euro(totPrecio()) });
+    $('#app').innerHTML = `<div class="ok-box" style="text-align:center">${LOGO ? `<img src="${LOGO}" style="width:90px;height:90px;border-radius:50%;border:4px solid var(--ok);background:#fff">` : '<div style="font-size:60px">🎉</div>'}<h2>¡Cita reservada!</h2>
+      <div style="font-size:19px;margin-bottom:14px"><b>${fechaLarga(S.sel.fecha)}</b><br><span style="font-size:40px;font-weight:900;color:var(--c)">${S.sel.hora}</span><br>${esc(nomServ())}${pel ? ` con <b>${esc(pel.nombre)}</b>` : ''}<br>${euro(totPrecio())}</div>
+      ${mail ? '<p class="mut">Te hemos enviado un email de confirmación.</p>' : ''}
+      <a class="btn full big" style="display:block;text-decoration:none" download="cita.ics" href="${icsCita({ fecha: S.sel.fecha, hora: S.sel.hora, duracion: totDur(), titulo: nomServ() + ' · ' + CONFIG.NOMBRE })}">📅 Guardar en mi calendario</a>
+      <p class="mut">¿No puedes venir? Cancela hasta ${CONFIG.CANCELAR_HASTA_HORAS} h antes desde esta página.</p>
+      <button class="btn sec full" onclick="location.reload()">Hacer otra reserva</button></div>`;
+  } catch (e) { console.error(e); toast('Error de conexión. Inténtalo otra vez.'); b.disabled = false; b.textContent = '✅ Reservar cita'; }
+}
+
+function abrirCancelar() {
+  const m = modal(`<h2>Cancelar mi cita</h2><p class="mut">Pon el teléfono y el email con los que reservaste. Se cancela tu próxima cita (hasta ${CONFIG.CANCELAR_HASTA_HORAS} h antes).</p>
+    <label>Teléfono</label><input id="ct" type="tel" value="${esc(guardado.telefono || '')}"><label>Email</label><input id="ce" type="email" value="${esc(guardado.email || '')}">
+    <div class="row" style="margin-top:14px"><button class="btn sec" data-x>Volver</button><button class="btn bad" data-ok>Cancelar cita</button></div>`);
+  $('[data-x]', m).onclick = () => m.remove();
+  $('[data-ok]', m).onclick = async () => {
+    const tel = normTel($('#ct', m).value), em = $('#ce', m).value.trim();
+    if (!tel || !em) return toast('Rellena los dos campos');
+    try {
+      const r = await DB.cancelarCliente(tel, em);
+      if (r.ok) { m.remove(); modal(`<h2>Cita cancelada</h2><p>Hemos anulado tu cita del <b>${fechaCorta(r.fecha)}</b> a las <b>${hm(r.hora)}</b>. ¡Gracias por avisar!</p>`); }
+      else if (r.error === 'tarde') toast(`Tu cita es el ${fechaCorta(r.fecha)} a las ${hm(r.hora)}: ya no se puede cancelar online. Llámanos${CONFIG.TELEFONO ? ' al ' + CONFIG.TELEFONO : ''}.`, 6000);
+      else toast('No encontramos ninguna cita con esos datos.', 4000);
+    } catch (e) { toast('Error de conexión.'); }
   };
-  $('#sa').onclick = async () => { if (!$('#sn').value.trim()) return; await DB.ins('servicios', { nombre: $('#sn').value.trim(), duracion_min: +$('#sd').value || 30, precio: +$('#sp').value || 0, online: true, activo: true, orden: I.servicios.length + 1 }); admServicios(); };
-}
-
-async function admPeluqueros() {
-  await cargarBase();
-  $('#adm').innerHTML = `<div class="card"><h2>Barberos</h2><p class="mut">Desactiva a quien ya no trabaje (sus citas pasadas se conservan). Para vacaciones usa "Vacaciones y bloqueos".</p>
-    ${I.peluqueros.map(p => `<div class="row" data-id="${p.id}" style="margin-bottom:8px"><input type="color" data-k="color" value="${p.color}" style="flex:0;width:50px;padding:2px;height:42px"><input data-k="nombre" value="${esc(p.nombre)}"><input data-k="orden" type="number" value="${p.orden}" style="flex:0;width:70px" title="Orden">
-      <label style="flex:0;margin:0;white-space:nowrap"><input type="checkbox" data-k="activo" ${p.activo ? 'checked' : ''}> Activo</label></div>`).join('')}
-    <button class="btn" id="pg">Guardar cambios</button>
-    <h3>Añadir barbero</h3><div class="row"><input type="color" id="pc" value="#7fb77e" style="flex:0;width:50px;padding:2px;height:42px"><input id="pn" placeholder="Nombre"><button class="btn" id="pa" style="flex:0">Añadir</button></div></div>`;
-  $('#pg').onclick = async () => { for (const r of $$('[data-id]', $('#adm'))) { const v = k => $(`[data-k=${k}]`, r); await DB.upd('peluqueros', +r.dataset.id, { nombre: v('nombre').value, color: v('color').value, orden: +v('orden').value, activo: v('activo').checked }); } toast('Guardado'); admPeluqueros(); };
-  $('#pa').onclick = async () => { if (!$('#pn').value.trim()) return; await DB.ins('peluqueros', { nombre: $('#pn').value.trim(), color: $('#pc').value, activo: true, orden: I.peluqueros.length + 1 }); admPeluqueros(); };
-}
-
-async function admHorario() {
-  await cargarBase();
-  const orden = [1, 2, 3, 4, 5, 6, 0];
-  $('#adm').innerHTML = `<div class="card"><h2>Horario de la barbería</h2><p class="mut">Deja la tarde vacía si es jornada continua o solo de mañana.</p>
-    ${orden.map(d => { const h = I.horarios.find(x => x.dia_semana === d) || { dia_semana: d, cerrado: true }; return `<div data-d="${d}" style="border-bottom:1px solid var(--ln);padding:8px 0">
-      <div class="row"><b>${DIAS[d]}</b><label style="flex:0;margin:0;white-space:nowrap"><input type="checkbox" data-k="cerrado" ${h.cerrado ? 'checked' : ''}> Cerrado</label></div>
-      <div class="row" style="margin-top:6px"><span class="mut" style="flex:0;width:60px">Mañana</span><input type="time" data-k="abre1" value="${h.abre1 || ''}"><input type="time" data-k="cierra1" value="${h.cierra1 || ''}"></div>
-      <div class="row" style="margin-top:6px"><span class="mut" style="flex:0;width:60px">Tarde</span><input type="time" data-k="abre2" value="${h.abre2 || ''}"><input type="time" data-k="cierra2" value="${h.cierra2 || ''}"></div></div>`; }).join('')}
-    <button class="btn full" id="hg" style="margin-top:12px">Guardar horario</button></div>`;
-  $('#hg').onclick = async () => {
-    for (const r of $$('[data-d]', $('#adm'))) { const v = k => $(`[data-k=${k}]`, r); await DB.ups('horarios', { dia_semana: +r.dataset.d, cerrado: v('cerrado').checked, abre1: v('abre1').value || null, cierra1: v('cierra1').value || null, abre2: v('abre2').value || null, cierra2: v('cierra2').value || null }, 'dia_semana'); }
-    toast('Horario guardado'); admHorario();
-  };
-}
-
-async function admBloqueos() {
-  const bl = await DB.sel('bloqueos', { gte: { fecha: hoyStr() }, order: 'fecha' });
-  $('#adm').innerHTML = `<div class="card"><h2>Vacaciones y bloqueos</h2><p class="mut">Días o ratos en los que no se pueden coger citas (festivos, vacaciones, médico, formación…).</p>
-    <label>¿Quién?</label><select id="bp"><option value="">Toda la barbería</option>${pelsActivos().map(p => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('')}</select>
-    <div class="row"><div><label>Desde el día</label><input type="date" id="bf" value="${hoyStr()}"></div><div><label>Hasta el día</label><input type="date" id="bf2" value="${hoyStr()}"></div></div>
-    <label><input type="checkbox" id="bent" checked> Día entero</label>
-    <div class="row" id="bhs" style="display:none"><div><label>De</label><input type="time" id="bd"></div><div><label>A</label><input type="time" id="bh"></div></div>
-    <label>Motivo</label><input id="bm" placeholder="Vacaciones, festivo, médico…">
-    <button class="btn full" id="ba" style="margin-top:12px">Añadir bloqueo</button>
-    <h3>Próximos</h3>${bl.map(b => `<div class="row" style="border-bottom:1px solid var(--ln);padding:6px 0"><span>${fechaCorta(b.fecha)} · ${b.peluquero_id ? esc(pelNom(b.peluquero_id)) : 'Toda la barbería'} · ${b.desde ? b.desde + '–' + b.hasta : 'día entero'} · ${esc(b.motivo || '')}</span><button class="btn bad sm" data-del="${b.id}" style="flex:0">Quitar</button></div>`).join('') || '<p class="mut">Ninguno.</p>'}</div>`;
-  $('#bent').onchange = () => $('#bhs').style.display = $('#bent').checked ? 'none' : '';
-  $$('[data-del]').forEach(b => b.onclick = async () => { await DB.del('bloqueos', +b.dataset.del); admBloqueos(); });
-  $('#ba').onclick = async () => {
-    let f = $('#bf').value; const f2 = $('#bf2').value || f; const ent = $('#bent').checked;
-    if (!f || f2 < f) return toast('Revisa las fechas');
-    if (!ent && (!$('#bd').value || !$('#bh').value || $('#bh').value <= $('#bd').value)) return toast('Revisa las horas');
-    let n = 0; while (f <= f2 && n < 120) { await DB.ins('bloqueos', { peluquero_id: +$('#bp').value || null, fecha: f, desde: ent ? null : $('#bd').value, hasta: ent ? null : $('#bh').value, motivo: $('#bm').value.trim() }); f = addDays(f, 1); n++; }
-    toast(`Añadido (${n} día${n > 1 ? 's' : ''})`); admBloqueos();
-  };
-}
-
-async function admAjustes() {
-  const on = (await getAjuste('reservas_online')) !== 'no';
-  $('#adm').innerHTML = `<div class="card"><h2>Reservas online</h2><p>Ahora mismo: <b style="color:${on ? 'var(--ok)' : 'var(--bad)'}">${on ? 'ACTIVADAS' : 'PAUSADAS'}</b></p>
-    <p class="mut">Si las pausas, la web de reservas muestra un mensaje de disculpa con vuestro teléfono. Desde aquí podéis seguir metiendo citas a mano.</p>
-    <button class="btn ${on ? 'bad' : 'ok'} full" id="tg">${on ? 'Pausar reservas online' : 'Activar reservas online'}</button>
-    <h3>Avisos en este dispositivo</h3><button class="btn sec full" id="nt">🔔 Activar notificaciones de citas nuevas</button></div>`;
-  $('#tg').onclick = async () => { await DB.ups('ajustes', { clave: 'reservas_online', valor: on ? 'no' : 'si' }, 'clave'); admAjustes(); };
-  $('#nt').onclick = async () => { if (!window.Notification) return toast('Este navegador no permite avisos'); const p = await Notification.requestPermission(); toast(p === 'granted' ? 'Avisos activados' : 'Permiso denegado'); };
-}
-
-async function admInformes() {
-  const h = hoyStr(); I.mesInf = I.mesInf || h.slice(0, 7);
-  const [y, m] = I.mesInf.split('-').map(Number); const ini = `${I.mesInf}-01`, fin = `${I.mesInf}-${pad(new Date(y, m, 0).getDate())}`;
-  const cs = await DB.sel('citas', { gte: { fecha: ini }, lte: { fecha: fin } });
-  const cuenta = e => cs.filter(c => c.estado === e).length;
-  const hechas = cs.filter(c => c.estado === 'terminada');
-  const fact = hechas.reduce((s, c) => s + Number(c.precio || 0), 0);
-  const porPel = pelsActivos().map(p => { const x = hechas.filter(c => c.peluquero_id == p.id); return [p.nombre, x.length, x.reduce((s, c) => s + Number(c.precio || 0), 0)]; });
-  const serv = {}; hechas.forEach(c => (c.servicio_nombre || '').split(' + ').forEach(s => serv[s] = (serv[s] || 0) + 1));
-  const top = Object.entries(serv).sort((a, b) => b[1] - a[1]).slice(0, 6);
-  const web = cs.filter(c => c.origen === 'web').length;
-  $('#adm').innerHTML = `<div class="card"><div class="row"><h2 style="margin:0">Informe</h2><input type="month" id="im" value="${I.mesInf}" style="flex:0;width:auto"></div>
-    <table style="margin-top:10px"><tr><td>Citas totales</td><td><b>${cs.length}</b></td></tr><tr><td>Terminadas</td><td><b>${hechas.length}</b></td></tr>
-    <tr><td>Facturado (terminadas)</td><td><b>${euro(fact)}</b></td></tr><tr><td>Ticket medio</td><td><b>${euro(hechas.length ? fact / hechas.length : 0)}</b></td></tr>
-    <tr><td>Reservadas por la web</td><td><b>${web}</b> (${cs.length ? Math.round(web / cs.length * 100) : 0}%)</td></tr>
-    <tr><td>Canceladas por cliente</td><td><b>${cs.filter(c => c.estado === 'cancelada' && c.motivo_cancelacion === 'cliente').length}</b></td></tr>
-    <tr><td>Canceladas por la barbería</td><td><b>${cs.filter(c => c.estado === 'cancelada' && c.motivo_cancelacion !== 'cliente').length}</b></td></tr>
-    <tr><td>No presentados</td><td><b>${cuenta('no_presentado')}</b></td></tr></table>
-    <h3>Por barbero</h3><table>${porPel.map(([n, c, f]) => `<tr><td>${esc(n)}</td><td>${c} servicios</td><td><b>${euro(f)}</b></td></tr>`).join('')}</table>
-    <h3>Servicios más hechos</h3><table>${top.map(([n, c]) => `<tr><td>${esc(n)}</td><td><b>${c}</b></td></tr>`).join('') || '<tr><td class="mut">Sin datos</td></tr>'}</table></div>`;
-  $('#im').onchange = () => { I.mesInf = $('#im').value; admInformes(); };
 }
 
 init();
