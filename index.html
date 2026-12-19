@@ -123,7 +123,28 @@ const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', '
 const fechaLarga = f => { const d = parseYmd(f); const s = `${DIAS[d.getDay()]} ${d.getDate()} de ${MESES[d.getMonth()]}`; return s[0].toUpperCase() + s.slice(1); };
 const fechaCorta = s => { const [y, m, d] = s.split('-'); return `${d}/${m}/${y}`; };
 const euro = n => (Number(n) || 0).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
-const normTel = t => String(t || '').replace(/[^\d+]/g, '');
+// Deja el teléfono limpio: los de España quedan en 9 cifras (sin +34 / 0034)
+const normTel = t => {
+  let d = String(t || '').replace(/[^\d+]/g, '');
+  if (d.startsWith('0034')) d = '+34' + d.slice(4);
+  if (/^\+34[6789]\d{8}$/.test(d)) d = d.slice(3);
+  return d;
+};
+// ¿Parece un teléfono real? Móvil/fijo de España (6,7,8,9 + 8 cifras) o internacional con +.
+// Rechaza 666666666, 600000000, 612345678, 699999991...
+function telValido(t) {
+  const d = normTel(t);
+  let n;
+  if (/^[6789]\d{8}$/.test(d)) n = d;
+  else if (/^\+\d{8,15}$/.test(d) && !d.startsWith('+34')) n = d.slice(1);
+  else return false;
+  if (new Set(n).size <= 2) return false;                                  // casi todo el mismo número
+  const fin = n.slice(-8);
+  if ('0123456789'.includes(fin) || '9876543210'.includes(fin)) return false; // 12345678, 87654321
+  if (/(\d)\1{5,}/.test(n)) return false;                                  // 6 o más cifras iguales seguidas
+  return true;
+}
+const MSG_TEL = 'Pon un número de teléfono real (móvil o fijo, 9 cifras)';
 
 function toast(msg, ms = 2600) {
   const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg;
@@ -496,9 +517,14 @@ async function render() {
       <label>Nombre</label><input id="fn" autocomplete="name" value="${esc(guardado.nombre || '')}">
       <label>Teléfono</label><input id="ft" type="tel" autocomplete="tel" inputmode="tel" value="${esc(guardado.telefono || '')}">
       ${CONFIG.PEDIR_EMAIL ? `<label>Email <span style="font-weight:400">(opcional, te llega la confirmación)</span></label><input id="fe" type="email" autocomplete="email" value="${esc(guardado.email || '')}">` : ''}
+      <div id="telmsg" class="mut" style="margin-top:6px"></div>
       <input class="hp" id="hp" tabindex="-1" autocomplete="off"></div>
       <button class="btn full big ok" id="ok">✅ Reservar cita</button>`;
     $('#ok').onclick = reservar;
+    $('#ft').oninput = () => { const v = $('#ft').value, ok = telValido(v), largo = normTel(v).replace('+', '').length >= 9;
+      $('#ft').style.borderColor = !largo ? '' : ok ? 'var(--ok)' : 'var(--bad)';
+      $('#telmsg').innerHTML = largo && !ok ? '<span style="color:var(--bad)">⚠️ Ese número no parece real</span>' : ''; };
+    if ($('#ft').value) $('#ft').oninput();
   }
   if ($('#atr')) $('#atr').onclick = () => { if (S.paso > 1) history.back(); };
   if ($('#ade')) $('#ade').onclick = avanzar;
@@ -527,12 +553,13 @@ async function reservar() {
   if ($('#hp').value) return; // bot
   const nombre = $('#fn').value.trim(), telefono = normTel($('#ft').value), email = $('#fe')?.value.trim() || '';
   if (nombre.length < 2) return toast('Pon tu nombre');
-  if (telefono.replace('+', '').length < 9) return toast('Revisa el teléfono');
+  if (!telValido(telefono)) { $('#ft').style.borderColor = 'var(--bad)'; $('#ft').focus(); return toast(MSG_TEL, 4000); }
   if (email && !/^\S+@\S+\.\S+$/.test(email)) return toast('Revisa el email');
   const b = $('#ok'); b.disabled = true; b.textContent = 'Reservando…';
   try {
     const r = await DB.reservar({ fecha: S.sel.fecha, hora: S.sel.hora, duracion: totDur(), peluquero_id: S.sel.pelFinal, servicio_ids: S.sel.serv, servicio_nombre: nomServ(), precio: totPrecio(), nombre, telefono, email, notas: '', origen: 'web' });
     if (!r.ok) {
+      if (r.error === 'telefono') { b.disabled = false; b.textContent = '✅ Reservar cita'; return toast(MSG_TEL, 4000); }
       const m = { ocupado: 'Vaya, alguien acaba de coger esa hora. Elige otra.', bloqueado: 'Esa hora ya no está disponible. Elige otra.', cerrado: 'Las reservas online están pausadas ahora mismo.', spam: 'Has hecho varias reservas seguidas. Espera unos minutos o llámanos.', pasado: 'Esa hora ya ha pasado.' }[r.error] || 'No se ha podido reservar.';
       toast(m, 4000);
       if (r.error === 'cerrado') return cerrado();
