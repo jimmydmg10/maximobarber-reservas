@@ -94,7 +94,7 @@ const CONFIG = {
   SUPABASE_KEY: 'sb_publishable_P7_KAT_5RJSL_JIVf2lASA_DO-dwM38',
   ADMIN_PASSWORD: 'maximo',
   EMAILJS: { SERVICE_ID: '', TEMPLATE_ID: '', PUBLIC_KEY: '' },
-  INTERVALO_MIN: 15,            // cada cuánto se ofrecen horas
+  INTERVALO_MIN: 30,            // horas de media en media hora
   MARGEN_HOY_MIN: 30,           // no reservar para dentro de menos de X min
   DIAS_MAX: 60,                 // hasta cuántos días vista se puede reservar
   CANCELAR_HASTA_HORAS: 2,      // el cliente puede cancelar hasta X horas antes
@@ -158,8 +158,8 @@ const MOCK = (() => {
       { id: 5, nombre: 'Corte niño', duracion_min: 20, precio: 9, online: true, activo: true, orden: 5 },
       { id: 6, nombre: 'Color / mechas', duracion_min: 60, precio: 25, online: true, activo: true, orden: 6 }],
     horarios: [0, 1, 2, 3, 4, 5, 6].map(d => d === 0 ? { dia_semana: 0, cerrado: true } :
-      d === 6 ? { dia_semana: 6, cerrado: false, abre1: '09:00', cierra1: '14:00' } :
-        { dia_semana: d, cerrado: false, abre1: '09:30', cierra1: '13:30', abre2: '16:30', cierra2: '20:00' }),
+      d === 6 ? { dia_semana: 6, cerrado: false, abre1: '09:00', cierra1: '13:30' } :
+        { dia_semana: d, cerrado: false, abre1: '09:00', cierra1: '13:30', abre2: '17:00', cierra2: '20:30' }),
     bloqueos: [],
     clientes: [
       { id: 1, nombre: 'Carlos López', telefono: '611222333', email: 'carlos@ejemplo.com', alergias: 'Piel sensible (navaja)', formula_color: 'Degradado del 1 al 3, arriba tijera', notas: 'Barba perfilada, sin bigote', created_at: h },
@@ -167,8 +167,6 @@ const MOCK = (() => {
     citas: [],
     ajustes: [{ clave: 'reservas_online', valor: 'si' }],
   };
-  // abre también los lunes en la demo para que siempre haya hueco
-  m.horarios[1] = { dia_semana: 1, cerrado: false, abre1: '09:30', cierra1: '13:30', abre2: '16:30', cierra2: '20:00' };
   let id = 100;
   m._id = () => ++id;
   const c = (fecha, hora, dur, pel, nombre, tel, serv, precio, cli, estado = 'reservada') =>
@@ -288,7 +286,7 @@ function horasLibres({ fecha, duracion, peluquero, horario, bloqueos, ocupados, 
   if (fecha < hoyStr()) return [];
   const out = [];
   for (const [ab, ci] of tramos) {
-    for (let t = ab; t + duracion <= ci; t += CONFIG.INTERVALO_MIN) {
+    for (let t = ab; t <= ci; t += CONFIG.INTERVALO_MIN) {   // ci = hora de la ÚLTIMA cita
       if (t < minIni) continue;
       const libres = pels.filter(p =>
         !oc.some(o => o.peluquero_id == p.id && solapa(t, duracion, toMin(o.hora), o.duracion_min)) &&
@@ -297,6 +295,15 @@ function horasLibres({ fecha, duracion, peluquero, horario, bloqueos, ocupados, 
       if (libres.length) out.push({ hora: toHHMM(t), libres });
     }
   }
+  return out;
+}
+
+// Todas las horas del horario de un día (libres u ocupadas). abre = primera cita, cierra = última cita
+function horasDelDia(horario) {
+  if (!horario || horario.cerrado) return [];
+  const out = [];
+  for (const [a, c] of [[horario.abre1, horario.cierra1], [horario.abre2, horario.cierra2]])
+    if (a && c) for (let t = toMin(a); t <= toMin(c); t += CONFIG.INTERVALO_MIN) out.push(toHHMM(t));
   return out;
 }
 
